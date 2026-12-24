@@ -1,0 +1,2 @@
+GRANT USAGE ON SCHEMA public TO anon, authenticated;
+GRANT SELECT, UPDATE ON TABLE public.supabase_keepalive_monitor TO anon, authenticated;

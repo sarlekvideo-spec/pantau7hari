@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Supabase Activity Monitor (7-Day Pause Tracker)</title>
+    <script src="https://jsdelivr.net"></script>
+    <style>
+        :root {
+            --bg: #0f172a;
+            --card: #1e293b;
+            --text: #f8fafc;
+            --muted: #94a3b8;
+            --green: #10b981;
+            --yellow: #f59e0b;
+            --red: #ef4444;
+            --accent: #3b82f6;
+        }
+        * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+        body {
+            background-color: var(--bg);
+            color: var(--text);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+        }
+        .card {
+            background: var(--card);
+            border-radius: 16px;
+            padding: 28px;
+            width: 100%;
+            max-width: 460px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+            border: 1px solid #334155;
+        }
+        h1 { font-size: 1.25rem; margin: 0 0 6px 0; }
+        p.subtitle { color: var(--muted); font-size: 0.875rem; margin: 0 0 24px 0; }
+        
+        .progress-container {
+            background: #0f172a;
+            border-radius: 12px;
+            padding: 20px;
+            text-align: center;
+            margin-bottom: 20px;
+            border: 1px solid #334155;
+        }
+        .percentage {
+            font-size: 2.75rem;
+            font-weight: 800;
+            margin: 4px 0;
+        }
+        .bar-bg {
+            background: #334155;
+            height: 12px;
+            border-radius: 999px;
+            overflow: hidden;
+            margin: 14px 0;
+        }
+        .bar-fill {
+            height: 100%;
+            width: 0%;
+            transition: width 0.5s ease, background-color 0.5s ease;
+        }
+        .status-badge {
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 999px;
+            font-size: 0.8rem;
+            font-weight: 600;
+        }
+        .info-row {
+            display: flex;
+            justify-content: space-between;
+            padding: 12px 0;
+            border-bottom: 1px solid #334155;
+            font-size: 0.9rem;
+        }
+        .info-row:last-of-type { border-bottom: none; margin-bottom: 20px; }
+        .info-label { color: var(--muted); }
+        .info-val { font-weight: 600; text-align: right; max-width: 60%; }
+
+        button {
+            width: 100%;
+            padding: 13px;
+            border: none;
+            border-radius: 10px;
+            background: var(--accent);
+            color: white;
+            font-weight: 600;
+            font-size: 0.95rem;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+        button:hover { opacity: 0.9; }
+        button:disabled { opacity: 0.5; cursor: not-allowed; }
+        
+        .setup-box {
+            background: rgba(245, 158, 11, 0.1);
+            border: 1px solid var(--yellow);
+            color: #fcd34d;
+            padding: 16px;
+            border-radius: 10px;
+            font-size: 0.875rem;
+            line-height: 1.5;
+        }
+        code { background: #0f172a; padding: 2px 6px; border-radius: 4px; color: #38bdf8; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h1>Supabase Activity Monitor</h1>
+    <p class="subtitle">Pemantau batas 7 hari non-aktif (Free Tier)</p>
+
+    <!-- Pesan muncul otomatis jika URL & Key belum diisi di file HTML -->
+    <div id="setupNotice" class="setup-box" style="display: none;">
+        <strong>Konfigurasi Diperlukan:</strong><br>
+        Buka file HTML ini dengan editor teks, lalu isi <code>SUPABASE_URL</code> dan <code>SUPABASE_ANON_KEY</code> pada bagian pengaturan di dalam kode skrip.
+    </div>
+
+    <!-- Tampilan Utama Monitor -->
+    <div id="monitorContent" style="display: none;">
+        <div class="progress-container">
+            <div style="font-size: 0.8rem; color: var(--muted);">PERSENTASE JEDA DARI 7 HARI</div>
+            <div id="percentText" class="percentage">0.00%</div>
+            <div class="bar-bg">
+                <div id="progressBar" class="bar-fill"></div>
+            </div>
+            <span id="statusBadge" class="status-badge">Memuat...</span>
+        </div>
+
+        <div class="info-row">
+            <span class="info-label">Aktivitas Terakhir</span>
+            <span id="lastDate" class="info-val">-</span>
+        </div>
+        <div class="info-row">
+            <span class="info-label">Durasi Berlalu</span>
+            <span id="elapsedText" class="info-val">-</span>
+        </div>
+        <div class="info-row">
+            <span class="info-label">Sumber Aktivitas</span>
+            <span id="activitySource" class="info-val">-</span>
+        </div>
+
+        <button id="resetBtn" onclick="manualReset()">Reset Aktivitas Sekarang</button>
+    </div>
+</div>
+
+<script>
+    // =========================================================================
+    // PENGATURAN KREDENSIAL SUPABASE
+    // Isi kedua baris di bawah ini sebelum digunakan. 
+    // Biarkan kosong ("") jika file ini akan dibagikan sebagai template.
+    // =========================================================================
+    const SUPABASE_URL = ""; 
+    const SUPABASE_ANON_KEY = "";
+    // =========================================================================
+
+    const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+    let supabaseClient = null;
+    let lastActiveTimestamp = null;
+
+    function init() {
+        if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+            document.getElementById("setupNotice").style.display = "block";
+            return;
+        }
+        document.getElementById("monitorContent").style.display = "block";
+        supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+        fetchStatus();
+        // Perbarui hitungan persentase setiap 5 detik secara real-time
+        setInterval(updateUI, 5000);
+    }
+
+    async function fetchStatus() {
+        const { data, error } = await supabaseClient
+            .from("supabase_keepalive_monitor")
+            .select("*")
+            .eq("id", 1)
+            .single();
+
+        if (error) {
+            alert("Gagal mengambil data dari Supabase. Pastikan skrip SQL sudah dijalankan.\nError: " + error.message);
+            return;
+        }
+
+        lastActiveTimestamp = new Date(data.last_active_at).getTime();
+        
+        // Format tanggal & jam lokal Indonesia
+        const formattedDate = new Date(data.last_active_at).toLocaleString("id-ID", {
+            dateStyle: "medium",
+            timeStyle: "medium"
+        });
+
+        document.getElementById("lastDate").textContent = formattedDate;
+        document.getElementById("activitySource").textContent = data.activity_type;
+        updateUI();
+    }
+
+    function updateUI() {
+        if (!lastActiveTimestamp) return;
+
+        const now = Date.now();
+        const diffMs = Math.max(0, now - lastActiveTimestamp);
+        
+        // Hitung persentase dibanding 7 hari
+        const rawPercent = (diffMs / SEVEN_DAYS_MS) * 100;
+        const clampedPercent = Math.min(100, rawPercent);
+
+        // Hitung rincian hari, jam, menit
+        const days = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+        const hours = Math.floor((diffMs / (1000 * 60 * 60)) % 24);
+        const minutes = Math.floor((diffMs / (1000 * 60)) % 60);
+
+        document.getElementById("percentText").textContent = clampedPercent.toFixed(2) + "%";
+        document.getElementById("elapsedText").textContent = `${days} hari, ${hours} jam, ${minutes} mnt`;
+
+        const bar = document.getElementById("progressBar");
+        const badge = document.getElementById("statusBadge");
+        bar.style.width = clampedPercent + "%";
+
+        if (clampedPercent < 50) {
+            bar.style.backgroundColor = "var(--green)";
+            badge.style.backgroundColor = "rgba(16, 185, 129, 0.2)";
+            badge.style.color = "#34d399";
+            badge.textContent = "Status: Aman";
+        } else if (clampedPercent < 80) {
+            bar.style.backgroundColor = "var(--yellow)";
+            badge.style.backgroundColor = "rgba(245, 158, 11, 0.2)";
+            badge.style.color = "#fbbf24";
+            badge.textContent = "Status: Waspada (Segera Cek)";
+        } else {
+            bar.style.backgroundColor = "var(--red)";
+            badge.style.backgroundColor = "rgba(239, 68, 68, 0.2)";
+            badge.style.color = "#f87171";
+            badge.textContent = "Status: Kritis (Mendekati Pause)";
+        }
+    }
+
+    async function manualReset() {
+        const yakin = confirm("Yakin mau reset?");
+        if (!yakin) return;
+
+        const btn = document.getElementById("resetBtn");
+        btn.disabled = true;
+        btn.textContent = "Memproses...";
+
+        const { error } = await supabaseClient
+            .from("supabase_keepalive_monitor")
+            .update({
+                last_active_at: new Date().toISOString(),
+                activity_type: "Reset Manual via Monitor"
+            })
+            .eq("id", 1);
+
+        btn.disabled = false;
+        btn.textContent = "Reset Aktivitas Sekarang";
+
+        if (error) {
+            alert("Gagal melakukan reset: " + error.message);
+            return;
+        }
+
+        await fetchStatus();
+    }
+
+    init();
+</script>
+
+</body>
+</html>

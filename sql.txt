@@ -1,0 +1,63 @@
+-- 1. Buat tabel pencatat status aktivitas terakhir (hanya berisi 1 baris)
+CREATE TABLE IF NOT EXISTS public.supabase_keepalive_monitor (
+    id INT PRIMARY KEY DEFAULT 1,
+    last_active_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    activity_type TEXT NOT NULL DEFAULT 'Inisialisasi Sistem',
+    CONSTRAINT single_row CHECK (id = 1)
+);
+
+-- Masukkan data awal
+INSERT INTO public.supabase_keepalive_monitor (id, last_active_at, activity_type)
+VALUES (1, NOW(), 'Inisialisasi Sistem')
+ON CONFLICT (id) DO NOTHING;
+
+-- 2. Atur keamanan (RLS) agar aplikasi HTML bisa membaca & melakukan reset manual
+ALTER TABLE public.supabase_keepalive_monitor ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "Izinkan baca publik" ON public.supabase_keepalive_monitor;
+CREATE POLICY "Izinkan baca publik" 
+ON public.supabase_keepalive_monitor FOR SELECT USING (true);
+
+DROP POLICY IF EXISTS "Izinkan update publik" ON public.supabase_keepalive_monitor;
+CREATE POLICY "Izinkan update publik" 
+ON public.supabase_keepalive_monitor FOR UPDATE USING (true);
+
+-- 3. Fungsi Trigger untuk mencatat aktivitas pengunjung asli secara otomatis
+CREATE OR REPLACE FUNCTION public.fn_record_visitor_activity()
+RETURNS TRIGGER AS $$
+BEGIN
+    UPDATE public.supabase_keepalive_monitor
+    SET 
+        last_active_at = NOW(),
+        activity_type = 'Pengunjung Asli (Tabel: ' || TG_TABLE_NAME || ')'
+    WHERE id = 1;
+    
+    IF (TG_OP = 'DELETE') THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+-- 4. Skrip Otomatis: Memasang Trigger ke SEMUA tabel yang ada di schema 'public'
+DO $$
+DECLARE
+    tbl RECORD;
+BEGIN
+    FOR tbl IN 
+        SELECT table_name 
+        FROM information_schema.tables 
+        WHERE table_schema = 'public' 
+          AND table_type = 'BASE TABLE'
+          AND table_name <> 'supabase_keepalive_monitor'
+    LOOP
+        EXECUTE format('DROP TRIGGER IF EXISTS trg_keepalive_monitor ON public.%I;', tbl.table_name);
+        EXECUTE format('
+            CREATE TRIGGER trg_keepalive_monitor
+            AFTER INSERT OR UPDATE OR DELETE ON public.%I
+            FOR EACH ROW
+            EXECUTE FUNCTION public.fn_record_visitor_activity();
+        ', tbl.table_name);
+    END LOOP;
+END;
+$$;
